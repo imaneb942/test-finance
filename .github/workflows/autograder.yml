@@ -1,0 +1,82 @@
+name: Autograder
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  grade:
+    name: Grade Submission
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      # ── 1. Check out student repository ──────────────────────────
+      - name: Checkout student code
+        uses: actions/checkout@v4
+
+      # ── 2. Set up Python ─────────────────────────────────────────
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # ── 3. Install student dependencies ──────────────────────────
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # ── 4. Fetch private grader ──────────────────────────────────
+      - name: Fetch grader
+        run: |
+          git clone https://x-access-token:${{ secrets.GRADER_PAT }}@github.com/${{ github.repository_owner }}/hw1-grader.git .grader
+        env:
+          GIT_TERMINAL_PROMPT: 0
+
+      # ── 5. Run grader ────────────────────────────────────────────
+      - name: Run autograder
+        id: grading
+        continue-on-error: true
+        run: |
+          cd ${{ github.workspace }}
+          PYTHONPATH=".grader:." python .grader/grade.py 2>&1 | tee grading_output.txt
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+
+      # ── 6. Post results to Job Summary ───────────────────────────
+      - name: Post grading summary
+        if: always()
+        run: |
+          echo "## 📝 HW1 Autograder Results" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+
+          if [ -f grading_results.json ]; then
+            TOTAL=$(python -c "import json; d=json.load(open('grading_results.json')); print(d['total'])")
+            MAX=$(python -c "import json; d=json.load(open('grading_results.json')); print(d['max_total'])")
+            LOOKBACK=$(python -c "import json; d=json.load(open('grading_results.json')); print(d['lookback_days'])")
+
+            echo "**Look-back period:** ${LOOKBACK} trading days" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "| Test | Score |" >> $GITHUB_STEP_SUMMARY
+            echo "|------|-------|" >> $GITHUB_STEP_SUMMARY
+
+            python -c "
+          import json
+          d = json.load(open('grading_results.json'))
+          for t in d['tests']:
+              icon = '✅' if t['points'] == t['max_points'] else ('🟡' if t['points'] > 0 else '❌')
+              print(f\"| {icon} {t['name']} | {t['points']:.1f} / {t['max_points']:.1f} |\")
+          " >> $GITHUB_STEP_SUMMARY
+
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "### 🏆 Total: ${TOTAL} / ${MAX}" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "❌ **Grading failed.** Check the logs above for details." >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo '```' >> $GITHUB_STEP_SUMMARY
+            cat grading_output.txt >> $GITHUB_STEP_SUMMARY 2>/dev/null || echo "No output captured."  >> $GITHUB_STEP_SUMMARY
+            echo '```' >> $GITHUB_STEP_SUMMARY
+          fi
